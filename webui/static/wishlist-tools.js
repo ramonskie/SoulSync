@@ -1336,7 +1336,7 @@ const MODAL_SINGLE_TRACK_WISHLIST_PREFIXES = [
     'enhanced_search_track_', 'gsearch_track_',
 ];
 const MODAL_NON_PLAYLIST_WISHLIST_PREFIXES = [
-    'issue_download_', 'library_redownload_', 'redownload_',
+    'issue_download_', 'library_redownload_', 'redownload_', 'resync_',
 ];
 
 function isModalPlaylistWishlistContext(playlistId) {
@@ -1390,6 +1390,7 @@ function buildModalWishlistSourceContext(playlistId, process, trackAlbum, trackA
     const context = {
         playlist_name: playlistName,
         playlist_id: resolveRef,
+        source: organizeSource,
         playlist_source: organizeSource,
         added_from: 'download_modal',
         timestamp,
