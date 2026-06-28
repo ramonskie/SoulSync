@@ -88,11 +88,42 @@ class ImageCache:
                 )
         return f"/api/image-cache/{key}"
 
+    def browser_path_for_url(self, url: str | None) -> str | None:
+        """Hash URL fast. No DB touch. Worker warms later."""
+        if not url:
+            return None
+        if str(url).startswith("/api/image-cache/"):
+            return str(url)
+        if not self.is_cacheable_url(str(url)):
+            return str(url)
+        return f"/api/image-cache/{self.key_for_url(str(url))}"
+
     def get(self, key: str) -> CachedImage:
         row = self._get_row(key)
         if not row:
             raise ImageCacheError("Image cache key not found")
         return self.get_url(row["original_url"])
+
+    def get_cached(self, key: str) -> Optional[CachedImage]:
+        """Return ready file only. No upstream fetch. Miss gets placeholder."""
+        row = self._get_row(key)
+        if not row or row["status"] != "ok" or not row["file_path"]:
+            return None
+
+        path = Path(row["file_path"])
+        if not path.exists():
+            return None
+
+        now = time.time()
+        self._touch(key, now)
+        status = "hit" if float(row["expires_at"] or 0) > now else "stale"
+        return CachedImage(
+            key,
+            path,
+            row["mime_type"] or "image/jpeg",
+            int(row["size"] or 0),
+            status,
+        )
 
     def get_url(self, url: str) -> CachedImage:
         if not self.is_cacheable_url(url):
@@ -355,7 +386,16 @@ def cached_image_url(url: str | None) -> str | None:
     if not url or config_manager.get("image_cache.enabled", True) is False:
         return url
     try:
-        return get_image_cache().cache_url_for(url)
+        cache = get_image_cache()
+        cached_url = cache.browser_path_for_url(url)
+        if cached_url and cached_url.startswith("/api/image-cache/"):
+            try:
+                from core.image_cache_worker import enqueue_image_url
+
+                enqueue_image_url(url)
+            except Exception as enqueue_exc:
+                logger.debug("image cache enqueue failed: %s", enqueue_exc)
+        return cached_url
     except Exception as exc:
         logger.debug("image cache registration failed: %s", exc)
         return url

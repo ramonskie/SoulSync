@@ -8,8 +8,7 @@ class FakeResponse:
                  declared_length: int | None = None):
         self.body = body
         self.status_code = status_code
-        # declared_length lets a test simulate a truncated download: the server
-        # promises N bytes (Content-Length) but the body delivers fewer.
+        # Simulate short download: server promises N bytes, body gives less.
         length = len(body) if declared_length is None else declared_length
         self.headers = {
             "Content-Type": content_type,
@@ -34,6 +33,18 @@ def test_cache_url_for_registers_hashed_browser_path(tmp_path):
     assert "secret" not in cached_url
 
 
+def test_browser_path_for_url_does_not_register_or_fetch(tmp_path):
+    calls = []
+    cache = ImageCache(tmp_path, fetcher=lambda url, **kwargs: calls.append(url))
+    url = "https://images.example.test/cover.jpg"
+
+    cached_url = cache.browser_path_for_url(url)
+
+    assert cached_url == f"/api/image-cache/{ImageCache.key_for_url(url)}"
+    assert cache.get_cached(ImageCache.key_for_url(url)) is None
+    assert calls == []
+
+
 def test_get_url_fetches_once_then_serves_cached_file(tmp_path):
     calls = []
 
@@ -52,6 +63,25 @@ def test_get_url_fetches_once_then_serves_cached_file(tmp_path):
     assert first.path == second.path
     assert first.path.read_bytes() == b"fake-jpeg-bytes"
     assert first.mime_type == "image/jpeg"
+    assert len(calls) == 1
+
+
+def test_get_cached_returns_ready_file_without_refetch(tmp_path):
+    calls = []
+
+    def fetcher(url, **kwargs):
+        calls.append(url)
+        return FakeResponse(b"fake-jpeg-bytes")
+
+    cache = ImageCache(tmp_path, fetcher=fetcher)
+    url = "https://images.example.test/cover.jpg"
+    cache.get_url(url)
+
+    cached = cache.get_cached(ImageCache.key_for_url(url))
+
+    assert cached is not None
+    assert cached.status == "hit"
+    assert cached.path.read_bytes() == b"fake-jpeg-bytes"
     assert len(calls) == 1
 
 
@@ -134,4 +164,3 @@ def test_get_url_rejects_non_image_responses(tmp_path):
         assert "not an image" in str(exc)
     else:
         raise AssertionError("Expected non-image response to fail")
-

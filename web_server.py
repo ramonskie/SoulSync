@@ -1096,6 +1096,10 @@ _status_cache_timestamps: dict[str, float] = {
 }
 STATUS_CACHE_TTL = 120
 
+from core.image_cache_worker import get_image_cache_worker
+image_cache_worker = get_image_cache_worker()
+image_cache_worker.start()
+
 dev_mode_enabled = False
 _hydrabase_ws = None
 _hydrabase_lock = threading.Lock()
@@ -1838,6 +1842,7 @@ def _shutdown_runtime_components():
         (soulid_worker, "soulid worker"),
         (listening_stats_worker, "listening stats worker"),
         (repair_worker, "repair worker"),
+        (image_cache_worker, "image cache worker"),
     ])
 
     # Shut down executor pools so their worker threads stop keeping the process alive.
@@ -31296,14 +31301,16 @@ def image_proxy():
 
 @app.route('/api/image-cache/<cache_key>', methods=['GET'])
 def serve_cached_image(cache_key):
-    """Serve a registered image URL from SoulSync's disk cache."""
+    """Serve cached artwork, falling back to a local placeholder while pending."""
     if not re.fullmatch(r'[a-f0-9]{64}', cache_key or ''):
         return '', 404
 
     try:
         from core.image_cache import get_image_cache
 
-        cached = get_image_cache().get(cache_key)
+        cached = get_image_cache().get_cached(cache_key)
+        if cached is None:
+            return _serve_image_placeholder('pending')
         response = send_file(cached.path, mimetype=cached.mime_type, conditional=True)
         max_age = int(config_manager.get("image_cache.ttl_seconds", 2592000))
         response.headers['Cache-Control'] = f'private, max-age={max_age}'
@@ -31312,7 +31319,30 @@ def serve_cached_image(cache_key):
         return response
     except Exception as exc:
         logger.debug("cached image serve failed for %s: %s", cache_key, exc)
-        return '', 404
+        return _serve_image_placeholder('error')
+
+
+def _serve_image_placeholder(cache_status: str):
+    response = send_from_directory(app.static_folder, 'placeholder-album.png', conditional=True)
+    response.headers['Cache-Control'] = 'no-store, max-age=0'
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['X-SoulSync-Image-Cache'] = cache_status
+    return response
+
+
+@app.route('/api/image-cache/status', methods=['GET'])
+@app.route('/api/image-cache-status', methods=['GET'])
+def image_cache_status():
+    stats = image_cache_worker.get_stats()
+    return jsonify({
+        'success': True,
+        'queued': stats.queued,
+        'processed': stats.processed,
+        'failed': stats.failed,
+        'dropped': stats.dropped,
+        'running': stats.running,
+        'current_url': stats.current_url,
+    })
 
 
 from core.artists.map import (
